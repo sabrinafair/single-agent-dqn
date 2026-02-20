@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import os
 import random
 import gymnasium
+import flappy_bird_gymnasium
 import time
 import matplotlib
 from matplotlib import pyplot as plt
@@ -14,9 +15,10 @@ import torch
 from torch import nn
 import itertools
 import yaml
-
 from dqn import DQN
 from experience_replay import ReplayMemory
+
+#78 first run
 
 # for printing date and time
 DATE_FORMAT = "%m-%d %H:%M:%S"
@@ -49,8 +51,9 @@ class Agent:
         self.epsilon_min        = hyperparameters['epsilon_min']            # minimum epsilon value
         self.stop_on_reward     = hyperparameters['stop_on_reward']         # stop training after meeting this number of rewards
         self.fc1_nodes          = hyperparameters['fc1_nodes']           
-        # self.env_make_params    = hyperparameters['env_make_params']        # Get optional env-specific params, default to empty dict
-
+        self.env_make_params    = hyperparameters.get('env_make_params', {})# Get optional env-specific params, default to empty dict
+        self.enable_double_dqn  = hyperparameters['enable_double_dqn']      # double dqn on/off flag
+        self.enable_dueling_dqn = hyperparameters['enable_dueling_dqn']     # dueling dqn on/off flag
 
         # Neural Network
         #loss gives us how far our current is away from our target
@@ -63,22 +66,29 @@ class Agent:
         self.GRAPH_FILE = os.path.join(RUNS_DIR, f'{self.hyperparameter_set}.png')
 
     def run(self, is_training=True, render=False):
-        # env = gymnasium.make("FlappyBird-v0", render_mode="human", use_lidar=False)
-        env = gymnasium.make("CartPole-v1", render_mode="human" if render else None)
+        if is_training:
+            start_time = datetime.now()
+            last_graph_update_time = start_time
+
+            log_message = f"{start_time.strftime(DATE_FORMAT)}: Training starting..."
+            print(log_message)
+            with open(self.LOG_FILE, 'w') as file:
+                file.write(log_message + '\n')
+        env = gymnasium.make(self.env_id, render_mode='human' if render else None, **self.env_make_params)
 
         num_states = env.observation_space.shape[0]
         num_actions = env.action_space.n
 
         rewards_per_episode = []
 
-        policy_dqn = DQN(num_states, num_actions, self.fc1_nodes).to(device)
+        policy_dqn = DQN(num_states, num_actions, self.fc1_nodes, self.enable_dueling_dqn).to(device)
         
         if is_training:
             epsilon = self.epsilon_init #init epsilon
             memory = ReplayMemory(self.replay_memory_size) #init replay memory
 
             #create the target network and make identical to the policy network
-            target_dqn = DQN(num_states, num_actions, self.fc1_nodes).to(device)
+            target_dqn = DQN(num_states, num_actions, self.fc1_nodes, self.enable_dueling_dqn).to(device)
             target_dqn.load_state_dict(policy_dqn.state_dict()) #copies weights & biases ovwer to the target
 
             # policy network optimizer. "Adam" optimizer can be swapped to something else
@@ -112,6 +122,7 @@ class Agent:
                     # Next action:
                     # (feed the observation to your agent here)
                     action = env.action_space.sample()
+                    action = torch.tensor(action, dtype=torch.int64, device=device)
                 else:
                     with torch.no_grad():
                         # tensor([1, 2, 3, ...]) ==> tensor([[1, 2, 3, ...]])
@@ -125,7 +136,7 @@ class Agent:
 
                 new_state = torch.tensor(new_state, dtype=torch.float, device=device)
                 reward = torch.tensor(reward, dtype=torch.float, device=device)
-                action = torch.tensor(action, dtype=torch.int64, device=device)
+                # action = torch.tensor(action, dtype=torch.int64, device=device)
 
                 if is_training:
                     memory.append((state, action, new_state, reward, terminated))
@@ -208,14 +219,21 @@ class Agent:
         terminations = torch.tensor(terminations).float().to(device)
 
         with torch.no_grad():
-            #calcualte target Q values (expected returns)
-            #this is if else statement of if term then just reward
-            target_q = rewards + (1 - terminations) * self.discount_factor_g * target_dqn(new_states).max(dim=1)[0]
-            '''
-                target_dqn(new_states) ==> tensor([[1,2,3], [4,5,6]])
-                    .max(dim=1)        ==> torch.return_types.max(values=tensour([3,6]), indices=tensor([3,0,0,1]))
-                        [0]            ==> tensor([3,6])
-            '''
+            # go back to video 5 & 7 to understand original NN setups
+            if self.enable_double_dqn:
+                best_actions_from_policy = policy_dqn(new_states).argmax(dim=1)
+
+                target_q = rewards + (1-terminations) * self.discount_factor_g * \
+                                target_dqn(new_states).gather(dim=1, index=best_actions_from_policy.unsqueeze(dim=1)).squeeze()
+            else:
+                #calcualte target Q values (expected returns)
+                #this is if else statement of if term then just reward
+                target_q = rewards + (1 - terminations) * self.discount_factor_g * target_dqn(new_states).max(dim=1)[0]
+                '''
+                    target_dqn(new_states) ==> tensor([[1,2,3], [4,5,6]])
+                        .max(dim=1)        ==> torch.return_types.max(values=tensour([3,6]), indices=tensor([3,0,0,1]))
+                            [0]            ==> tensor([3,6])
+                '''
 
         #policy returns array of array for each action, the gather takes the action we actually chose
         current_q = policy_dqn(states).gather(dim=1, index=actions.unsqueeze(dim=1)).squeeze()
