@@ -147,9 +147,11 @@ class Agent:
                     torch.save(policy_dqn.state_dict(), self.MODEL_FILE)
                     best_reward = episode_reward
 
-            #how you want to and how quick you want to decreace epsilon are able to test
-            epsilon = max(epsilon * self.epsilon_decay, self.epsilon_min)
-            epsilon_history.append(epsilon)
+            # Update graph every x seconds
+            current_time = datetime.now()
+            if current_time - last_graph_update_time > timedelta(seconds=10):
+                self.save_graph(rewards_per_episode, epsilon_history)
+                last_graph_update_time = current_time
 
             if len(memory) > self.mini_batch_size:
 
@@ -157,6 +159,10 @@ class Agent:
                 mini_batch = memory.sample(self.mini_batch_size)
 
                 self.optimize(mini_batch, policy_dqn, target_dqn)
+
+                # decay epsilon: how you want to and how quick you want to decreace epsilon are able to test
+                epsilon = max(epsilon * self.epsilon_decay, self.epsilon_min)
+                epsilon_history.append(epsilon)
 
                 if step_count > self.network_sync_rate:
                     target_dqn.load_state_dict(policy_dqn.state_dict())
